@@ -29,11 +29,20 @@ static void gpio_input(void *opaque, int pad, int value)
 {
     VenusASoC *s = opaque;
     if (pad >= 54) { venusa_fail(s, 0x44100000 + pad * 4, 4, true, value); }
-    s->board_inputs[pad / 32] = value ? s->board_inputs[pad / 32] | (1u << (pad % 32)) :
-        s->board_inputs[pad / 32] & ~(1u << (pad % 32));
     listenai_gpio_input(&s->gpio[pad / 32], pad % 32, value);
+    value = !!(s->gpio[pad / 32].inputs & (1u << (pad % 32)));
     venusa_i2s_pad_input(s, pad, value);
     venusa_spi_pad_input(s, pad, value);
+}
+static void gpio_pull(void *opaque, int pad, int value)
+{
+    VenusASoC *s = opaque;
+    listenai_gpio_pull(&s->gpio[pad / 32], pad % 32, value);
+}
+static void gpio_drive(void *opaque, unsigned pad, int value)
+{
+    VenusASoC *s = opaque;
+    qemu_set_irq(s->pad_drive[pad], value);
 }
 static void dma_irq(void *opaque, uint32_t pending)
 {
@@ -56,9 +65,11 @@ static bool core_pad_connected(void *opaque, unsigned pad)
 void venusa_gpio_init(VenusASoC *s)
 {
     qdev_init_gpio_in_named(DEVICE(s), gpio_input, "pad-in", 64);
+    qdev_init_gpio_in_named(DEVICE(s), gpio_pull, "pad-pull", 64);
     qdev_init_gpio_out_named(DEVICE(s), s->pad_output, "pad-out", 64);
+    qdev_init_gpio_out_named(DEVICE(s), s->pad_drive, "pad-drive", 64);
     ListenaiGPIOCallbacks cb = { .opaque = s, .fail = fault,
-        .irq = gpio_irq, .output = gpio_output };
+        .irq = gpio_irq, .output = gpio_output, .drive = gpio_drive };
     listenai_pinmux_init(&s->pinmux, OBJECT(s), "venusa-pinmux", 0x44100000, 54, cb);
     s->pinmux.function_mask = 31;
     s->pinmux.gpio_zero = (UINT64_C(1) << 38) - 1;

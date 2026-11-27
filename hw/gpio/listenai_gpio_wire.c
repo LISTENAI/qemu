@@ -13,7 +13,8 @@ struct ListenaiGPIOWire {
     DeviceState *gpio;
     uint32_t source, destination;
     qemu_irq target;
-    bool valid, level, registered;
+    bool valid, registered;
+    int level;
     QLIST_ENTRY(ListenaiGPIOWire) node;
 };
 
@@ -45,11 +46,11 @@ bool listenai_gpio_wire_connects(DeviceState *gpio, unsigned source,
 static void input(void *opaque, int n, int level)
 {
     ListenaiGPIOWire *s = opaque;
-    if (s->valid && s->level == !!level) {
+    if (s->valid && s->level == level) {
         return;
     }
     s->valid = true;
-    s->level = !!level;
+    s->level = level;
     qemu_set_irq(s->target, level);
 }
 
@@ -66,13 +67,13 @@ static void realize(DeviceState *dev, Error **errp)
         if (list->name && !strcmp(list->name, "pad-in")) {
             ins = list->num_in;
         }
-        if (list->name && !strcmp(list->name, "pad-out")) {
+        if (list->name && !strcmp(list->name, "pad-drive")) {
             outs = list->num_out;
         }
     }
     if (s->source >= outs || s->destination >= ins ||
         s->source == s->destination ||
-        qdev_get_gpio_out_connector(s->gpio, "pad-out", s->source)) {
+        qdev_get_gpio_out_connector(s->gpio, "pad-drive", s->source)) {
         error_setg(
             errp,
             "Digital wire requires valid distinct pads and an unused output");
@@ -86,7 +87,7 @@ static void realize(DeviceState *dev, Error **errp)
         }
     }
     s->target = qdev_get_gpio_in_named(s->gpio, "pad-in", s->destination);
-    qdev_connect_gpio_out_named(s->gpio, "pad-out", s->source,
+    qdev_connect_gpio_out_named(s->gpio, "pad-drive", s->source,
                                 qdev_get_gpio_in(dev, 0));
     QLIST_INSERT_HEAD(&wires, s, node);
     s->registered = true;

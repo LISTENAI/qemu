@@ -5,6 +5,8 @@
 #include "hw/irq.h"
 #include "system/address-spaces.h"
 
+static void gpio_inputs_resolve(ListenaiGPIO *s);
+
 void listenai_pinmux_sync_inputs(ListenaiPinmux *s)
 {
     if (s->sync_inputs) {
@@ -101,10 +103,19 @@ static void gpio_output(ListenaiGPIO *s, unsigned bit)
                                 !!(s->regs[0x28 / 4] & mask),
                                 !!(s->regs[0x24 / 4] & mask),
                                 !!(s->inputs & mask)));
+    if (s->callbacks.drive) {
+        bool enabled = output_enabled(s->pinmux, s->first_pad + bit,
+                                      !!(s->regs[0x28 / 4] & mask));
+        s->callbacks.drive(s->callbacks.opaque, s->first_pad + bit,
+            enabled ? resolve(s->pinmux, s->first_pad + bit,
+                              !!(s->regs[0x28 / 4] & mask),
+                              !!(s->regs[0x24 / 4] & mask), false) : -1);
+    }
 }
 
 static void gpio_outputs(ListenaiGPIO *s)
 {
+    gpio_inputs_resolve(s);
     gpio_observe(s);
     for (unsigned i = 0; i < 32; i++) {
         gpio_output(s, i);
@@ -130,7 +141,7 @@ static void gpio_irq(ListenaiGPIO *s)
                  !!(s->pending & s->regs[0x50 / 4]));
 }
 
-void listenai_gpio_input(ListenaiGPIO *s, unsigned bit, bool value)
+static void gpio_input_latch(ListenaiGPIO *s, unsigned bit, bool value)
 {
     assert(bit < 32);
     uint32_t mask = 1u << bit;
@@ -148,8 +159,68 @@ void listenai_gpio_input(ListenaiGPIO *s, unsigned bit, bool value)
     }
     s->callbacks.irq(s->callbacks.opaque, s->first_pad,
                      !!(s->pending & s->regs[0x50 / 4]));
-    /* An external edge cannot change another pad's drive or PinMux. Keep
-     * observation and IRQ handling at this event, but only route this pad. */
+}
+
+static bool gpio_input_level(ListenaiGPIO *s, unsigned bit)
+{
+    uint32_t mask = 1u << bit;
+    unsigned pad = s->first_pad + bit;
+    ListenaiPinmux *mux = s->pinmux;
+    uint32_t config = mux->config[pad];
+    bool connected = pad < mux->count &&
+        (!mux->pad_connected || mux->pad_connected(mux->pad_opaque, pad));
+    bool gpio = ((mux->gpio_zero & (UINT64_C(1) << pad)) &&
+                 listenai_pinmux_function(mux, pad, 0)) ||
+                ((mux->gpio_one & (UINT64_C(1) << pad)) &&
+                 listenai_pinmux_function(mux, pad, 1));
+    /* External active sources override all weak biases. Board pulls model
+     * the net's external bias; they take precedence over on-chip pulls. */
+    if (s->input_driven & mask) { return !!(s->input_levels & mask); }
+    if (s->pull_present & mask) { return !!(s->pull_levels & mask); }
+    if (connected && (config & 0x40000)) {
+        if ((config & 0x30000) == 0x30000) {
+            s->callbacks.fail(s->callbacks.opaque, mux->base + pad * 4,
+                              4, true, config);
+        }
+        if (config & 0x30000) { return !!(config & 0x20000); }
+    } else if (gpio && (s->regs[0x40 / 4] & mask)) {
+        return !(s->regs[0x44 / 4] & mask);
+    }
+    return !!(s->floating & mask);
+}
+
+static void gpio_inputs_resolve(ListenaiGPIO *s)
+{
+    for (unsigned bit = 0; bit < 32; bit++) {
+        bool level = gpio_input_level(s, bit);
+        if (level != !!(s->inputs & (1u << bit))) {
+            gpio_input_latch(s, bit, level);
+        }
+    }
+}
+
+void listenai_gpio_input(ListenaiGPIO *s, unsigned bit, int value)
+{
+    assert(bit < 32 && value >= -1 && value <= 1);
+    uint32_t mask = 1u << bit;
+    s->input_driven = value < 0 ? s->input_driven & ~mask : s->input_driven | mask;
+    if (value >= 0) {
+        s->input_levels = value ? s->input_levels | mask : s->input_levels & ~mask;
+    }
+    gpio_input_latch(s, bit, gpio_input_level(s, bit));
+    gpio_observe(s);
+    gpio_output(s, bit);
+}
+
+void listenai_gpio_pull(ListenaiGPIO *s, unsigned bit, int value)
+{
+    assert(bit < 32 && value >= -1 && value <= 1);
+    uint32_t mask = 1u << bit;
+    s->pull_present = value < 0 ? s->pull_present & ~mask : s->pull_present | mask;
+    if (value >= 0) {
+        s->pull_levels = value ? s->pull_levels | mask : s->pull_levels & ~mask;
+    }
+    gpio_input_latch(s, bit, gpio_input_level(s, bit));
     gpio_observe(s);
     gpio_output(s, bit);
 }
@@ -323,7 +394,8 @@ void listenai_pinmux_reset(ListenaiPinmux *s)
 void listenai_gpio_reset(ListenaiGPIO *s, uint32_t inputs)
 {
     memset(s->regs, 0, sizeof(s->regs));
-    s->inputs = inputs;
+    s->floating = inputs;
+    gpio_inputs_resolve(s);
     s->pending = 0;
     gpio_irq(s);
     gpio_outputs(s);

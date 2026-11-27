@@ -26,8 +26,19 @@ static void input(void *opaque, int pin, int value)
 {
     ArcsSoC *soc = opaque;
     listenai_gpio_input(&soc->gpio[pin / 32], pin % 32, value);
+    value = !!(soc->gpio[pin / 32].inputs & (1u << (pin % 32)));
     arcs_i2s_pad_input(soc, pin, value);
     arcs_spi_pad_input(soc, pin, value);
+}
+static void pull(void *opaque, int pin, int value)
+{
+    ArcsSoC *soc = opaque;
+    listenai_gpio_pull(&soc->gpio[pin / 32], pin % 32, value);
+}
+static void drive(void *opaque, unsigned pad, int value)
+{
+    ArcsSoC *soc = opaque;
+    qemu_set_irq(soc->pad_drive[pad], value);
 }
 void arcs_gpio_outputs_snapshot(ArcsGPIO *s, uint32_t *driven, uint32_t *levels)
 {
@@ -45,10 +56,12 @@ void arcs_gpio_init(ArcsSoC *soc)
 {
     ListenaiGPIOCallbacks callbacks = {
         .opaque = soc, .fail = gpio_fail, .irq = gpio_irq,
-        .output = gpio_output,
+        .output = gpio_output, .drive = drive,
     };
     qdev_init_gpio_in_named(DEVICE(soc), input, "pad-in", 64);
+    qdev_init_gpio_in_named(DEVICE(soc), pull, "pad-pull", 64);
     qdev_init_gpio_out_named(DEVICE(soc), soc->pad_out, "pad-out", 64);
+    qdev_init_gpio_out_named(DEVICE(soc), soc->pad_drive, "pad-drive", 64);
     for (unsigned i = 0; i < 2; i++) {
         listenai_pinmux_init(&soc->pinmux[i], OBJECT(soc),
                             i ? "arcs-aon-pinmux" : "arcs-pinmux",

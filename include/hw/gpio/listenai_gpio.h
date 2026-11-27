@@ -11,6 +11,8 @@ typedef struct ListenaiGPIOCallbacks {
                  uint64_t value);
     void (*irq)(void *opaque, unsigned first_pad, bool level);
     void (*output)(void *opaque, unsigned pad, bool level);
+    /* Push-pull drive state: -1 releases the pad, 0/1 actively drive it. */
+    void (*drive)(void *opaque, unsigned pad, int level);
 } ListenaiGPIOCallbacks;
 
 typedef struct ListenaiPinmux {
@@ -32,6 +34,7 @@ struct ListenaiGPIO {
     MemoryRegion io;
     ListenaiPinmux *pinmux;
     uint32_t base, first_pad, inputs, pending;
+    uint32_t input_driven, input_levels, pull_present, pull_levels, floating;
     uint32_t regs[0x78 / 4];
     ListenaiGPIOCallbacks callbacks;
     void (*observe)(void *opaque, unsigned first, uint32_t driven, uint32_t levels);
@@ -50,7 +53,8 @@ void listenai_pinmux_init(ListenaiPinmux *s, Object *owner, const char *name,
 void listenai_gpio_init(ListenaiGPIO *s, Object *owner, const char *name,
                        hwaddr base, unsigned first_pad, ListenaiPinmux *pinmux,
                        ListenaiGPIOCallbacks callbacks);
-void listenai_gpio_input(ListenaiGPIO *s, unsigned pin, bool value);
+void listenai_gpio_input(ListenaiGPIO *s, unsigned pin, int value);
+void listenai_gpio_pull(ListenaiGPIO *s, unsigned pin, int value);
 void listenai_gpio_reset(ListenaiGPIO *s, uint32_t inputs);
 void listenai_pinmux_reset(ListenaiPinmux *s);
 void listenai_gpio_outputs_snapshot(ListenaiGPIO *s, uint32_t *driven,

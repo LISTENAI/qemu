@@ -803,7 +803,8 @@ void listenai_board_pulls_apply(ListenaiBoard *b, DeviceState *soc)
 {
     for (unsigned i = 0; i < 64; i++) {
         if (b->pull_mask & (UINT64_C(1) << i)) {
-            listenai_board_gpio_input(b, soc, i, !!(b->pull_levels & (UINT64_C(1) << i)));
+            qemu_set_irq(qdev_get_gpio_in_named(soc, "pad-pull", i),
+                         !!(b->pull_levels & (UINT64_C(1) << i)));
         }
     }
     for (unsigned i = 0; i < 32; i++) {

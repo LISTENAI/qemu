@@ -75,7 +75,7 @@ struct VenusASoC {
     uint32_t aon[0x100 / 4], iomux[0x100 / 4], aon_iomux[0x100 / 4];
     ListenaiPinmux pinmux;
     ListenaiGPIO gpio[2];
-    qemu_irq pad_output[64];
+    qemu_irq pad_output[64], pad_drive[64];
     ListenAIDMA dma;
     ListenAIDualTimer dual_timer[2];
     ListenaiI2C i2c[2];
