@@ -209,7 +209,7 @@ static void venusa_board_init(MachineState *machine)
     if (!strcmp(object_get_typename(OBJECT(machine)), TYPE_VENUSA_BOARD) && !b->configured) {
         error_report("venusa-board requires a checked board assembly file"); exit(1);
     }
-    if (b->keypad && b->keypad_channel >= 4) {
+    if (b->keypad && (b->keypad_channel < 2 || b->keypad_channel >= 6)) {
         error_report("Unsupported VenusA keypad ADC route"); exit(1);
     }
     DeviceState *soc = qdev_new(TYPE_VENUSA_SOC);

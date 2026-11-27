@@ -138,6 +138,31 @@ static void fifo_boundaries(void)
     qtest_quit(q);
 }
 
+static void pad_channels(void)
+{
+    QTestState *q = start();
+    /* PB0 KeySense and PB1..3 VIN use distinct result FIFOs. GPIO mux
+     * changes on an unrelated pad must not disconnect the selected input. */
+    for (unsigned channel = 2; channel < 6; channel++) {
+        qtest_set_irq_in(q, "/machine/soc", "adc-voltage-uv", channel,
+                        (channel - 1) * 550000);
+    }
+    qtest_writel(q, ADC + 8, 0x24); /* VDD_IO / 3 reference, input / 3. */
+    convert(q, 0x3c, 1);
+    for (unsigned channel = 2; channel < 6; channel++) {
+        g_assert_cmpuint(qtest_readl(q, ADC + 0x94 + 4 * channel), ==,
+                         (channel - 1) * 1024 / 6);
+    }
+    qtest_writel(q, 0x45100008, 6); /* PB2 back to core: PB0 still analog. */
+    convert(q, 1u << 2, 1);
+    g_assert_cmpuint(qtest_readl(q, ADC + 0x9c), ==, 170);
+    qtest_writel(q, RESET, 1u << 14);
+    qtest_writel(q, ADC + 8, 0x24);
+    convert(q, 1u << 2, 1);
+    g_assert_cmpuint(qtest_readl(q, ADC + 0x9c), ==, 170);
+    qtest_quit(q);
+}
+
 typedef struct RejectedAccess {
     const char *name;
     unsigned offset;
@@ -185,7 +210,7 @@ static void disconnected_input(const void *opaque)
         QTestState *q = start();
         qtest_set_expected_status(q, 1);
         qtest_writel(q, 0x45100008, mux);
-        convert(q, 1u << 2, 1);
+        convert(q, 1u << 4, 1);
         qtest_quit(q);
         return;
     }
@@ -217,6 +242,7 @@ int main(int argc, char **argv)
     qtest_add_func("venusa/gpadc/reset-voltage", reset_and_voltage);
     qtest_add_func("venusa/gpadc/complete-irq", complete_irq);
     qtest_add_func("venusa/gpadc/fifo-boundaries", fifo_boundaries);
+    qtest_add_func("venusa/gpadc/pad-channels", pad_channels);
     qtest_add_data_func("venusa/gpadc/reject/core-route",
                        GUINT_TO_POINTER(6), disconnected_input);
     qtest_add_data_func("venusa/gpadc/reject/other-analog-route",

@@ -86,8 +86,10 @@ static void adc_irq(void *opaque, bool level)
 static bool adc_connected(void *opaque, unsigned channel)
 {
     VenusASoC *s = opaque;
-    /* VIN0..3 are PB0..3, AON function 4 with analog selector zero. */
-    return channel >= 4 || (s->aon_iomux[channel] & 0x1ff) == 4;
+    /* FIFO0/1 are internal VBAT/temperature. PB0 is KeySense (FIFO2),
+     * PB1..3 are VIN0..2 (FIFO3..5), AON function 4 / analog selector 0. */
+    return channel < 2 ||
+           (channel < 6 && (s->aon_iomux[channel - 2] & 0x1ff) == 4);
 }
 
 static uint32_t adc_reference(void *opaque, unsigned selection)
