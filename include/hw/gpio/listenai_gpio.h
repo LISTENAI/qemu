@@ -11,6 +11,7 @@ typedef struct ListenaiGPIOCallbacks {
                  uint64_t value);
     void (*irq)(void *opaque, unsigned first_pad, bool level);
     void (*output)(void *opaque, unsigned pad, bool level);
+    bool (*forced_output)(void *opaque, unsigned pad, bool *level);
     /* Push-pull drive state: -1 releases the pad, 0/1 actively drive it. */
     void (*drive)(void *opaque, unsigned pad, int level);
 } ListenaiGPIOCallbacks;
