@@ -134,6 +134,7 @@ static char *snapshot(Object *obj, Error **errp)
     qdict_put_obj(dict, "display", QOBJECT(listenai_board_display_snapshot(&s->components)));
     qdict_put_obj(dict, "pads", QOBJECT(banks));
     qdict_put_obj(dict, "controls", QOBJECT(controls));
+    venusa_board_audio_snapshot(s->soc, dict);
     GString *text = qobject_to_json(root);
     qobject_unref(root);
     return g_string_free(text, false);
@@ -194,6 +195,7 @@ static void board_reset(void *opaque)
     listenai_board_inputs_apply(b, &s->inputs, DEVICE(s->soc));
     if (s->screen) { backlight(s, 0, 0); }
     listenai_signal_trace_stop(&b->signal_trace, "reset");
+    venusa_board_audio_reset(s->soc);
 }
 
 static void venusa_board_init(MachineState *machine)
@@ -264,7 +266,7 @@ static void venusa_board_init(MachineState *machine)
                             NULL, &b->buttons[i]);
     }
     qemu_register_reset(board_reset, board);
-    venusa_board_audio_connect(VENUSA_SOC(soc),
+    venusa_board_audio_connect(VENUSA_SOC(soc), OBJECT(machine),
         b->configured ? (b->amplifier ? b->amplifier_pad : UINT_MAX) : 0,
         b->configured ? b->amplifier_active : true,
         b->configured && b->amplifier_fixed && b->amplifier_enabled, b->extio);

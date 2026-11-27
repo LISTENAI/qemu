@@ -4,6 +4,7 @@
 #include "system/memory.h"
 #include "qemu/timer.h"
 #include "hw/audio/listenai_i2s.h"
+#include "qobject/qdict.h"
 typedef struct VenusASoC VenusASoC;
 typedef struct VenusAAudio VenusAAudio;
 typedef struct VenusAAudioClock {
@@ -41,7 +42,10 @@ struct VenusAAudio {
     void (*output)(void *opaque, unsigned rate, int16_t sample);
     double highpass_x[2][2], highpass_y[2][2];
 };
-void venusa_board_audio_connect(VenusASoC *s, unsigned pad, bool active, bool fixed_enable, DeviceState *extio);
+void venusa_board_audio_connect(VenusASoC *s, Object *owner, unsigned pad,
+    bool active, bool fixed_enable, DeviceState *extio);
+void venusa_board_audio_snapshot(VenusASoC *s, QDict *state);
+void venusa_board_audio_reset(VenusASoC *s);
 void venusa_audio_init(VenusASoC *s);
 void venusa_audio_reset(VenusASoC *s);
 void venusa_audio_clock(VenusASoC *s);

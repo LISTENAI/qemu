@@ -3,6 +3,7 @@
 #include "qemu/osdep.h"
 #include "hw/riscv/venusa/venusa.h"
 #include "hw/audio/lisa_stream.h"
+#include "hw/audio/listenai_pcm_control.h"
 #include "hw/loader.h"
 #include "hw/gpio/listenai-expander.h"
 #include "qemu/error-report.h"
@@ -12,6 +13,7 @@ typedef struct VenusAPCM {
     VenusASoC *soc;
     DeviceState *extio;
     LisaHostAudio host;
+    ListenaiPCMControl *control;
     Notifier exit;
     uint8_t *input;
     size_t length, position;
@@ -32,6 +34,22 @@ static void input(void *opaque, unsigned rate, int16_t samples[2])
 {
     VenusAPCM *p = opaque;
     samples[0] = samples[1] = 0;
+    if (p->host.stream && lisa_audio_load(&p->host.stream->capture)) {
+        LisaAudioStream *stream = p->host.stream;
+        if (rate != LISA_AUDIO_RATE) { pcm_fail(p, "host microphone requires 16 kHz ADC"); }
+        if (lisa_audio_load(&stream->host_error) || lisa_audio_load(&stream->guest_error)) {
+            pcm_fail(p, "host microphone transport failed");
+        }
+        uint64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+        lisa_host_audio_epoch(&p->host, now);
+        samples[0] = lisa_audio_adc(stream, now);
+        p->soc->audio.input_frames++;
+        return;
+    }
+    if (listenai_pcm_control_input(p->control, rate, &samples[0])) {
+        p->soc->audio.input_frames++;
+        return;
+    }
     if (p->position == p->length) {
         p->soc->audio.input_missing++;
         return;
@@ -61,6 +79,7 @@ static void output(void *opaque, unsigned rate, int16_t sample)
 {
     VenusAPCM *p = opaque;
     uint64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    listenai_pcm_control_output(p->control, rate, sample, pa_enabled(p));
     if (p->output) {
         if (p->output_rate && p->output_rate != rate) {
             pcm_fail(p, "sample rate changed during WAV capture");
@@ -75,13 +94,9 @@ static void output(void *opaque, unsigned rate, int16_t sample)
     }
     if (p->host.stream) {
         LisaAudioStream *s = p->host.stream;
-        if (rate != LISA_AUDIO_RATE) {
-            lisa_audio_store(&s->guest_error, LISA_AUDIO_FORMAT);
-            pcm_fail(p, "host speaker requires 16 kHz DAC");
-        }
         lisa_host_audio_epoch(&p->host, now);
         if (lisa_audio_load(&s->host_error) || lisa_audio_load(&s->guest_error) ||
-            !lisa_audio_dac(s, now, sample, pa_enabled(p))) {
+            !lisa_host_audio_output(&p->host, now, rate, sample, pa_enabled(p))) {
             pcm_fail(p, "host audio transport failed");
         }
     }
@@ -111,10 +126,32 @@ static void finish(Notifier *notifier, void *data)
         g_byte_array_unref(p->output);
     }
     g_free(p->input);
+    listenai_pcm_control_free(p->control);
     g_free(p);
 }
 
-void venusa_board_audio_connect(VenusASoC *s, unsigned pad, bool active, bool fixed_enable, DeviceState *extio)
+void venusa_board_audio_snapshot(VenusASoC *s, QDict *state)
+{
+    VenusAPCM *p = s->audio.pcm_opaque;
+    if (!p) { return; }
+    listenai_pcm_control_snapshot(p->control, state);
+    QDict *out = qdict_get_qdict(state, "audio_output");
+    qdict_put_bool(out, "pa_enabled", pa_enabled(p));
+    LisaAudioStream *host = p->host.stream;
+    qdict_put_int(state, "input_skipped_frames", host ? lisa_audio_load(&host->input_skipped) : 0);
+    qdict_put_int(state, "input_dropped_frames", host ? lisa_audio_load(&host->input_dropped) : 0);
+    qdict_put_int(state, "input_resyncs", host ? lisa_audio_load(&host->input_resyncs) : 0);
+    qdict_put_bool(state, "audio_input_enabled", s->audio.clock[1].enabled);
+}
+
+void venusa_board_audio_reset(VenusASoC *s)
+{
+    VenusAPCM *p = s->audio.pcm_opaque;
+    if (p) { listenai_pcm_control_reset(p->control); }
+}
+
+void venusa_board_audio_connect(VenusASoC *s, Object *owner, unsigned pad,
+    bool active, bool fixed_enable, DeviceState *extio)
 {
     VenusAPCM *p = g_new0(VenusAPCM, 1);
     p->soc = s; p->extio = extio;
@@ -141,9 +178,7 @@ void venusa_board_audio_connect(VenusASoC *s, unsigned pad, bool active, bool fi
     p->output_path = getenv("LISEM_QEMU_AUDIO_OUTPUT");
     if (p->output_path) { p->output = g_byte_array_new(); }
     lisa_host_audio_init(&p->host, getenv("LISEM_QEMU_HOST_AUDIO"));
-    if (p->host.stream && lisa_audio_load(&p->host.stream->capture)) {
-        pcm_fail(p, "host microphone transport does not supply two microphones");
-    }
+    p->control = listenai_pcm_control_new(owner, getenv("LISEM_QEMU_DESKTOP"), &p->host);
     s->audio.pcm_opaque = p;
     s->audio.input = input;
     s->audio.output = output;
