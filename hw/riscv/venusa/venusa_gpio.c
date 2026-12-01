@@ -81,6 +81,11 @@ void venusa_gpio_init(VenusASoC *s)
         snprintf(name, sizeof(name), "venusa-gpio%u", i);
         listenai_gpio_init(&s->gpio[i], OBJECT(s), name, 0x43600000 + i * 0x100000,
                           32 * i, &s->pinmux, cb);
+        /* DATAIN samples only input channels; other mux functions disconnect
+         * the GPIO input to its high idle value. Output data uses DATAOUT. */
+        s->gpio[i].latch_output_inputs = true;
+        s->gpio[i].disconnected_input_high = true;
+        s->gpio[i].pull_enable_reset = UINT32_MAX;
     }
 }
 

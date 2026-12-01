@@ -133,7 +133,7 @@ static void gpio_irq(ListenaiGPIO *s)
         unsigned trigger = mode(s, i);
         uint32_t mask = 1u << i;
         if (trigger == 2 || trigger == 3) {
-            bool active = !!(s->inputs & mask) == (trigger == 2);
+            bool active = !!(s->sampled_inputs & mask) == (trigger == 2);
             s->pending = active ? s->pending | mask : s->pending & ~mask;
         }
     }
@@ -141,13 +141,42 @@ static void gpio_irq(ListenaiGPIO *s)
                  !!(s->pending & s->regs[0x50 / 4]));
 }
 
+static bool gpio_selected(ListenaiGPIO *s, unsigned bit)
+{
+    unsigned pad = s->first_pad + bit;
+    ListenaiPinmux *mux = s->pinmux;
+    return ((mux->gpio_zero & (UINT64_C(1) << pad)) &&
+            listenai_pinmux_function(mux, pad, 0)) ||
+           ((mux->gpio_one & (UINT64_C(1) << pad)) &&
+            listenai_pinmux_function(mux, pad, 1));
+}
+
 static void gpio_input_latch(ListenaiGPIO *s, unsigned bit, bool value)
 {
     assert(bit < 32);
     uint32_t mask = 1u << bit;
-    bool previous = !!(s->inputs & mask);
+    bool previous = !!(s->sampled_inputs & mask);
     unsigned trigger = mode(s, bit);
     s->inputs = value ? s->inputs | mask : s->inputs & ~mask;
+    if (s->latch_output_inputs && (s->regs[0x28 / 4] & mask)) {
+        return;
+    }
+    if (s->latch_output_inputs) {
+        /* Keep the external input net separate from the local pad driver.
+         * Serial controllers also consume inputs as their external source. */
+        value = resolve(s->pinmux, s->first_pad + bit, false,
+                        !!(s->regs[0x24 / 4] & mask), value);
+    }
+    if (s->disconnected_input_high) {
+        uint32_t config = s->pinmux->config[s->first_pad + bit];
+        if (!gpio_selected(s, bit)) {
+            value = true;
+        } else if ((config & 0x100000) && !(config & 0x80000)) {
+            value = false;
+        }
+    }
+    s->sampled_inputs = value ? s->sampled_inputs | mask
+                             : s->sampled_inputs & ~mask;
     if ((trigger == 5 && previous && !value) ||
         (trigger == 6 && !previous && value) ||
         (trigger == 7 && previous != !!value)) {
@@ -193,7 +222,7 @@ static void gpio_inputs_resolve(ListenaiGPIO *s)
 {
     for (unsigned bit = 0; bit < 32; bit++) {
         bool level = gpio_input_level(s, bit);
-        if (level != !!(s->inputs & (1u << bit))) {
+        if (s->latch_output_inputs || level != !!(s->inputs & (1u << bit))) {
             gpio_input_latch(s, bit, level);
         }
     }
@@ -234,7 +263,9 @@ static uint64_t gpio_read(void *opaque, hwaddr offset, unsigned size)
         return 0;
     }
     switch (offset) {
-    case 0x20: return (s->inputs & ~s->regs[0x28 / 4]) |
+    case 0x20:
+        if (s->latch_output_inputs) { return s->sampled_inputs; }
+        return (s->inputs & ~s->regs[0x28 / 4]) |
                       (s->regs[0x24 / 4] & s->regs[0x28 / 4]);
     case 0x64: return s->pending;
     case 0x2c: case 0x30: return 0;
@@ -394,6 +425,7 @@ void listenai_pinmux_reset(ListenaiPinmux *s)
 void listenai_gpio_reset(ListenaiGPIO *s, uint32_t inputs)
 {
     memset(s->regs, 0, sizeof(s->regs));
+    s->regs[0x40 / 4] = s->pull_enable_reset;
     s->floating = inputs;
     gpio_inputs_resolve(s);
     s->pending = 0;

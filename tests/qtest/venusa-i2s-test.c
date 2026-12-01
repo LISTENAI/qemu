@@ -37,7 +37,10 @@ static QTestState *start(bool peer_master, bool attached)
         if (test_pads[i] >= 32 && test_pads[i] < 38) {
             qtest_writel(q, 0x45100000 + 4 * (test_pads[i] - 32), 6);
         }
-        qtest_writel(q, 0x44100000 + 4 * test_pads[i], 9 + test_port);
+        /* Keep BCLK at its high idle polarity while the controller output
+         * is disabled; selecting the mux must not clock a partial word. */
+        qtest_writel(q, 0x44100000 + 4 * test_pads[i],
+                     (9 + test_port) | (i == 0 ? 0x60000 : 0));
     }
     qtest_writel(q, APC + 0x10 + 4 * test_port, 0x02010001);
     qtest_writel(q, APC + 0x1c + 4 * test_port, 0x02010001);

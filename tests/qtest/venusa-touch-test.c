@@ -57,7 +57,7 @@ static void contacts(void)
 static void interrupt(void)
 {
     QTestState*q=start();
-    qtest_writel(q,0x44100004,1); /* PA1 GPIO, input. */
+    qtest_writel(q,0x44100004,0); /* PA1 GPIO, input (FSEL 0). */
     qtest_writel(q,0x43600054,5<<4); /* Falling edge. */
     qtest_writel(q,0x43600050,2);
     write_reg(q,0xa4,1);

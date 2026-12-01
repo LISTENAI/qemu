@@ -117,6 +117,8 @@ static void shadow_and_gate(void)
 static void pinmux(void)
 {
     QTestState *q = start();
+    /* The disconnected PWM route returns to a deliberately low GPIO bias. */
+    qtest_writel(q, 0x43600044, 1u << 14);
     qtest_clock_step(q, 700000);
     level(q, true);
     qtest_writel(q, PAD14, 0);
@@ -201,6 +203,10 @@ static void alternate_routes(void)
     qtest_writel(q, 0x4510000c, 4); /* Analog selection disconnects core. */
     g_assert_false(qtest_get_irq(q, 35));
     qtest_system_reset(q);
+    g_assert_cmphex(qtest_readl(q, 0x44100004), ==, 0);
+    g_assert_cmphex(qtest_readl(q, 0x43600028) & 2, ==, 0);
+    g_assert_true(qtest_get_irq(q, 1)); /* Reset GPIO input has a pull-up. */
+    qtest_writel(q, 0x43600044, 2); /* Bias, not the old PWM, drives the pad. */
     g_assert_false(qtest_get_irq(q, 1));
     qtest_quit(q);
 }

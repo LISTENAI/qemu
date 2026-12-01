@@ -34,6 +34,8 @@ struct ListenaiGPIO {
     MemoryRegion io;
     ListenaiPinmux *pinmux;
     uint32_t base, first_pad, inputs, pending;
+    uint32_t sampled_inputs, pull_enable_reset;
+    bool latch_output_inputs, disconnected_input_high;
     uint32_t input_driven, input_levels, pull_present, pull_levels, floating;
     uint32_t regs[0x78 / 4];
     ListenaiGPIOCallbacks callbacks;
