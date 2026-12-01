@@ -405,7 +405,9 @@ static void tick(void *opaque)
         unsigned bits = sample_bits(a, 0);
         int64_t normalized = (int64_t)sample * (INT64_C(1) << (32 - bits));
         a->dac_last = normalized >> 8;
-        if ((a->apc[7] >> 28) == 1) {
+        /* Digital echo follows transfers from the DAC FIFO. Underrun may
+         * produce silence at the Codec, but is not another FIFO transfer. */
+        if (valid && (a->apc[7] >> 28) == 1) {
             rx_sample(a, 8, normalized >> (32 - sample_bits(a, 8)));
         }
         if (a->output && enabled(a, 0)) {
