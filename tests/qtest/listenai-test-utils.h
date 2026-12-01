@@ -39,6 +39,28 @@ static inline char *listenai_test_quote_arg(const char *arg)
 #endif
 }
 
+/* Start a one-device fixture on the public LS2684 assembly interface. */
+static inline QTestState *listenai_test_arcs_board(const char *devices)
+{
+    g_autofree char *board = NULL;
+    g_autofree char *json = g_strdup_printf(
+        "{\"version\":1,\"chip\":\"ls2684\",\"buttons\":[],"
+        "\"indicators\":[],%s}", devices);
+    int fd = g_file_open_tmp("listenai-qtest-board-XXXXXX", &board, NULL);
+    QTestState *q;
+
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    g_assert_true(g_file_set_contents(board, json, -1, NULL));
+    g_setenv("ARCS_QEMU_BOARD", board, true);
+    g_setenv("ARCS_QEMU_BUDGET_NS", "10000000000", true);
+    q = qtest_init("-machine arcs-board");
+    g_unsetenv("ARCS_QEMU_BOARD");
+    g_unsetenv("ARCS_QEMU_BUDGET_NS");
+    unlink(board);
+    return q;
+}
+
 /* Let exit notifiers finish captures before releasing the test process. */
 static inline void listenai_test_quit(QTestState *q)
 {
