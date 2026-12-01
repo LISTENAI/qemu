@@ -499,6 +499,7 @@ static void usb_write(void *opaque, hwaddr off, uint64_t value, unsigned size)
         for (unsigned i = 0; i < size; i++) { s->bulk_tx[ep][s->bulk_tx_count[ep]++] = value >> (8 * i); }
         if ((s->endpoint[ep][3] & 0x80) && s->bulk_tx_count[ep] == lduw_le_p(s->endpoint[ep])) {
             s->endpoint[ep][2] |= 1;
+            listenai_musb_downstream_kick(s);
         }
         return;
     }
