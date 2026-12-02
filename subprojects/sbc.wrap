@@ -4,4 +4,4 @@ source_url = https://cdn.kernel.org/pub/linux/bluetooth/sbc-2.1.tar.xz
 source_filename = sbc-2.1.tar.xz
 source_hash = 426633cabd7c798236443516dfa8335b47e004b0ef37ff107e0c7ead3299fcc2
 patch_directory = lisem-sbc
-diff_files = lisem-sbc/aarch32-neon.patch
+diff_files = lisem-sbc/aarch32-neon.patch, lisem-sbc/fixed-width-types.patch
