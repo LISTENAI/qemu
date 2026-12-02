@@ -55,7 +55,37 @@ tests = {
 if have_system or have_tools
   tests += {
     'test-qmp-event': [testqapi],
+    'test-listenai-br': [crypto,
+      '../../hw/core/listenai-br-crypto.c',
+      '../../hw/core/listenai-br-pairing.c',
+      '../../hw/core/listenai-ecc-math.c'],
+    'test-listenai-cvsd': ['../../hw/core/listenai-cvsd.c'],
+    'test-listenai-hfp': ['../../hw/core/listenai-hfp-ag.c'],
   }
+  if 'CONFIG_ARCS' in config_all_devices
+    tests += {
+      'test-listenai-avrcp': ['../../hw/core/listenai-avrcp.c'],
+      'test-listenai-avdtp': [sbc_dep,
+        '../../hw/core/listenai-avdtp-sink.c'],
+      'test-listenai-a2dp': [sbc_dep,
+        '../../hw/core/listenai-a2dp-sink.c',
+        '../../hw/core/listenai-avrcp.c',
+        '../../hw/core/listenai-avdtp-sink.c'],
+      'test-listenai-hfp-audio': [sbc_dep,
+        '../../hw/core/listenai-hfp-audio.c',
+        '../../hw/core/listenai-cvsd.c'],
+      'test-listenai-br-peer': [crypto, sbc_dep,
+        '../../hw/core/listenai-a2dp-sink.c',
+        '../../hw/core/listenai-avrcp.c',
+        '../../hw/core/listenai-avdtp-sink.c',
+        '../../hw/core/listenai-br-crypto.c',
+        '../../hw/core/listenai-br-pairing.c',
+        '../../hw/core/listenai-ecc-math.c',
+        '../../hw/core/listenai-hfp-ag.c',
+        '../../hw/core/listenai-hfp-audio.c',
+        '../../hw/core/listenai-cvsd.c'],
+    }
+  endif
 
   if seccomp.found()
     tests += {'test-seccomp': ['../../system/qemu-seccomp.c', seccomp]}

@@ -117,12 +117,21 @@ struct ArcsMachine {
     uint64_t ble_dropped;
     uint64_t ble_frames;
     QEMUTimer *ble_input;
+    QEMUTimer *br_input;
+    ArcsBRPacket br_packet;
+    const char *br_input_status;
+    GString *br_capture;
+    char *br_window;
+    uint64_t br_frames, br_dropped;
+    bool br_peer_stop;
     uint8_t ble_pdu[257];
     unsigned ble_length, ble_channel;
     uint32_t ble_access_address;
     bool ble_crc;
     const char *ble_input_status;
     bool ble_tx_stop, ble_peer_stop;
+    ListenaiBRPeer *br_peer;
+    char *br_peer_reply;
     ListenaiBLECentral *ble_central;
     char *ble_central_reply;
 };
@@ -341,6 +350,154 @@ static G_NORETURN void audio_transport_error(ArcsMachine *s)
     audio_error(s, message);
 }
 
+static void br_window(void *opaque, unsigned format, unsigned synchronous,
+                       unsigned lt, const uint8_t address[6],
+                       uint64_t start, uint64_t end)
+{
+    ArcsMachine *s = opaque;
+    listenai_br_peer_window(s->br_peer, format, synchronous, lt, address, start, end);
+    g_free(s->br_window);
+    s->br_window = g_strdup_printf("{\"format\":%u,\"synchronous\":%u,\"lt\":%u,\"start\":%" PRIu64
+        ",\"end\":%" PRIu64 ",\"address\":\"%02x%02x%02x%02x%02x%02x\"}",
+        format, synchronous, lt, start, end, address[0], address[1], address[2], address[3], address[4], address[5]);
+    if (s->br_peer_stop) { ble_pause(); }
+}
+
+static char *br_window_get(Object *obj, Error **errp)
+{
+    ArcsMachine *s = ARCS_MACHINE(obj);
+    return g_strdup(s->br_window ? s->br_window : "{}");
+}
+
+static void br_transmit(void *opaque, const ArcsBRPacket *p, uint64_t half_us)
+{
+    ArcsMachine *s = opaque;
+    listenai_br_peer_transmit(s->br_peer, p, half_us);
+    if (s->br_frames == 4096) {
+        char *end = strchr(s->br_capture->str, '\n');
+        assert(end);
+        g_string_erase(s->br_capture, 0, end + 1 - s->br_capture->str);
+        s->br_frames--; s->br_dropped++;
+    }
+    g_string_append_printf(s->br_capture, "{\"half_microseconds\":%" PRIu64
+        ",\"header\":%u,\"payload_header\":%u,\"channel\":%u,\"synchronous\":%u,\"rate\":%u,\"payload\":\"",
+        half_us, p->header, p->payload_header, p->channel, p->synchronous, p->rate);
+    for (unsigned i = 0; i < p->length; i++) {
+        g_string_append_printf(s->br_capture, "%02x", p->payload[i]);
+    }
+    g_string_append(s->br_capture, "\",\"wire\":\"");
+    for (unsigned i = 0; i < p->wire_length; i++) {
+        g_string_append_printf(s->br_capture, "%02x", p->wire[i]);
+    }
+    g_string_append(s->br_capture, "\"}\n"); s->br_frames++;
+    if (s->br_peer_stop) { ble_pause(); }
+}
+
+static char *br_capture_get(Object *obj, Error **errp)
+{
+    return g_strdup(ARCS_MACHINE(obj)->br_capture->str);
+}
+
+static bool br_stop_get(Object *obj, Error **errp)
+{
+    return ARCS_MACHINE(obj)->br_peer_stop;
+}
+
+static void br_stop_set(Object *obj, bool value, Error **errp)
+{
+    if (value && listenai_br_peer_active(ARCS_MACHINE(obj)->br_peer)) {
+        error_setg(errp, "BR diagnostic lockstep conflicts with the native peer"); return;
+    }
+    ARCS_MACHINE(obj)->br_peer_stop = value;
+}
+
+static void br_input(void *opaque)
+{
+    ArcsMachine *s = opaque;
+    s->br_input_status = arcs_bluetooth_br_receive(&s->soc.bluetooth, &s->br_packet) ?
+        "accepted" : "filtered";
+    if (s->br_peer_stop) { ble_pause(); }
+}
+
+/* Diagnostic decoded-packet medium. One bounded scheduled packet; reads do
+ * not advance virtual time. All descriptor writes remain in the controller. */
+static void br_input_set(Object *obj, const char *value, Error **errp)
+{
+    ArcsMachine *s = ARCS_MACHINE(obj);
+    if (listenai_br_peer_active(s->br_peer) || strlen(value) > 4300 || timer_pending(s->br_input)) {
+        error_setg(errp, "BR input is oversized or a packet start is pending"); return;
+    }
+    g_auto(GStrv) f = g_strsplit(value, ",", -1);
+    uint64_t n[5];
+    unsigned fields = g_strv_length(f);
+    if (fields != 7 && fields != 8 && fields != 9) { goto invalid; }
+    unsigned indexes[] = {0, 1, 2, 4, 5};
+    for (unsigned i = 0; i < G_N_ELEMENTS(indexes); i++) {
+        const char *field = f[indexes[i]];
+        if (!g_ascii_isdigit(field[0]) || qemu_strtou64(field, NULL, 10, &n[i])) { goto invalid; }
+    }
+    if (n[0] > (INT64_MAX - s->soc.bluetooth.epoch) / 500 || n[1] > 78 ||
+        n[2] > 1 || n[3] > ARCS_BR_ID || n[4] > 0x1fff || strlen(f[3]) != 12) { goto invalid; }
+    int64_t at = s->soc.bluetooth.epoch + n[0] * 500;
+    if (at < qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) || at >= s->budget) { goto invalid; }
+    size_t length = strlen(f[6]);
+    if (length > 2042 || (length & 1)) { goto invalid; }
+    ArcsBRPacket p = { .channel = n[1], .crc_valid = n[2], .header = n[3],
+                       .payload_header = n[4], .length = length / 2 };
+    if (fields == 9) {
+        if (!strcmp(f[8], "sco")) { p.synchronous = 1; }
+        else if (!strcmp(f[8], "esco")) { p.synchronous = 2; }
+        else if (!strcmp(f[8], "esco2")) { p.synchronous = 2; p.rate = 2; }
+        else if (!strcmp(f[8], "esco3")) { p.synchronous = 2; p.rate = 3; }
+        else { goto invalid; }
+        if (p.payload_header) { goto invalid; }
+    }
+    for (unsigned field = 0; field < 2; field++) {
+        const char *hex = f[field ? 6 : 3];
+        uint8_t *bytes = field ? p.payload : p.address;
+        unsigned size = field ? p.length : 6;
+        for (unsigned i = 0; i < size; i++) {
+            int hi = g_ascii_xdigit_value(hex[i * 2]), lo = g_ascii_xdigit_value(hex[i * 2 + 1]);
+            if (hi < 0 || lo < 0) { goto invalid; }
+            bytes[i] = hi * 16 + lo;
+        }
+    }
+    if (fields >= 8 && f[7][0]) {
+        size_t nwire = strlen(f[7]);
+        unsigned type = (p.header >> 3) & 15;
+        if (p.length || p.payload_header || nwire < 2 || nwire > sizeof(p.wire) * 2 ||
+            (nwire & 1) || (!p.synchronous && (nwire < 8 || nwire > 60 ||
+             (type != 3 && type != 4)))) { goto invalid; }
+        p.wire_length = nwire / 2;
+        unsigned overhead = p.synchronous == 1 ? 0 : p.synchronous == 2 ? 2 : 3;
+        if (p.wire_length <= overhead || p.wire_length - overhead > sizeof(p.payload)) { goto invalid; }
+        p.length = p.wire_length - overhead;
+        for (unsigned i = 0; i < p.wire_length; i++) {
+            int hi = g_ascii_xdigit_value(f[7][i * 2]);
+            int lo = g_ascii_xdigit_value(f[7][i * 2 + 1]);
+            if (hi < 0 || lo < 0) { goto invalid; }
+            p.wire[i] = hi * 16 + lo;
+        }
+    }
+    s->br_packet = p; s->br_input_status = "pending";
+    timer_mod(s->br_input, at); return;
+invalid:
+    error_setg(errp, "Expected half_us,channel,crc,hex_address,header,payload_header,hex_payload within the run budget");
+}
+
+static char *br_input_get(Object *obj, Error **errp)
+{
+    return g_strdup(ARCS_MACHINE(obj)->br_input_status);
+}
+
+static char *br_stats_get(Object *obj, Error **errp)
+{
+    ArcsBluetooth *s = &ARCS_MACHINE(obj)->soc.bluetooth;
+    return g_strdup_printf("{\"received\":%" PRIu64 ",\"filtered\":%" PRIu64
+                           ",\"no_space\":%" PRIu64 ",\"invalid\":%" PRIu64 "}",
+                           s->br_received, s->br_filtered, s->br_no_space, s->br_invalid);
+}
+
 static void ble_input(void *opaque)
 {
     ArcsMachine *s = opaque;
@@ -417,6 +574,26 @@ static bool ble_peer_stop_get(Object *obj, Error **errp)
 static void ble_peer_stop_set(Object *obj, bool value, Error **errp)
 {
     ARCS_MACHINE(obj)->ble_peer_stop = value;
+}
+
+static bool br_peer_receive(void *opaque, const ListenaiBRPacket *packet)
+{
+    return arcs_bluetooth_br_receive(&ARCS_MACHINE(opaque)->soc.bluetooth, packet);
+}
+
+static void br_peer_set(Object *obj, const char *value, Error **errp)
+{
+    ArcsMachine *s = ARCS_MACHINE(obj);
+    if (s->br_peer_stop || timer_pending(s->br_input)) {
+        error_setg(errp, "BR native peer conflicts with the diagnostic medium"); return;
+    }
+    char *reply = listenai_br_peer_command(s->br_peer, value, errp);
+    if (reply) { g_free(s->br_peer_reply); s->br_peer_reply = reply; }
+}
+
+static char *br_peer_get(Object *obj, Error **errp)
+{
+    return g_strdup(ARCS_MACHINE(obj)->br_peer_reply ?: "{}");
 }
 
 static bool ble_central_receive(void *opaque, const uint8_t *pdu,
@@ -1241,6 +1418,12 @@ static void machine_reset(MachineState *machine, ResetType type)
         }
     }
     if (s->ble_input) { timer_del(s->ble_input); s->ble_input_status = "idle"; }
+    listenai_br_peer_reset(s->br_peer);
+    if (s->br_input) { timer_del(s->br_input); s->br_input_status = "idle"; }
+    if (s->br_capture) {
+        g_string_truncate(s->br_capture, 0); s->br_frames = s->br_dropped = 0;
+        g_clear_pointer(&s->br_window, g_free);
+    }
     /* Board inputs are applied after every chip has finished resetting. */
     listenai_board_pulls_apply(&s->board, DEVICE(&s->soc));
     listenai_board_rotaries_drive(&s->board);
@@ -1407,6 +1590,19 @@ static void machine_init(MachineState *machine)
     s->soc.wifi.medium_opaque = s; s->soc.wifi.transmit = radio_transmit;
     s->ble_capture = g_string_new(NULL);
     s->soc.bluetooth.medium_opaque = s; s->soc.bluetooth.transmit = ble_transmit;
+    s->br_peer = listenai_br_peer_new(br_peer_receive, s, &s->soc.bluetooth.epoch);
+    object_property_add_str(OBJECT(s), "x-lisem-br-peer", br_peer_get, br_peer_set);
+    s->br_capture = g_string_new(NULL);
+    s->soc.bluetooth.br_transmit = br_transmit;
+    s->soc.bluetooth.br_window = br_window;
+    object_property_add_str(OBJECT(s), "br-window", br_window_get, NULL);
+    s->soc.bluetooth.br_medium_opaque = s;
+    object_property_add_str(OBJECT(s), "br-tx", br_capture_get, NULL);
+    object_property_add_bool(OBJECT(s), "br-peer-stop", br_stop_get, br_stop_set);
+    s->br_input = timer_new_ns(QEMU_CLOCK_VIRTUAL, br_input, s);
+    s->br_input_status = "idle";
+    object_property_add_str(OBJECT(s), "br-rx", br_input_get, br_input_set);
+    object_property_add_str(OBJECT(s), "br-rx-stats", br_stats_get, NULL);
     s->ble_input = timer_new_ns(QEMU_CLOCK_VIRTUAL, ble_input, s);
     s->ble_central = listenai_ble_central_new(ble_central_receive, s,
                                              &s->soc.bluetooth.epoch);
@@ -1953,6 +2149,8 @@ static void machine_class_init(ObjectClass *klass, const void *data)
 static void machine_finalize(Object *obj)
 {
     ArcsMachine *s = ARCS_MACHINE(obj);
+    listenai_br_peer_free(s->br_peer);
+    g_free(s->br_peer_reply);
     listenai_ble_central_destroy(s->ble_central);
     g_free(s->ble_central_reply);
     if (s->event_timer) { timer_free(s->event_timer); }

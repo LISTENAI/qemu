@@ -34,42 +34,42 @@ static void update_irq(ArcsECC *s)
     arcs_soc_irq(s->soc, IRQ, s->pending && (s->ie & IRQ_PENDING));
 }
 
-static ArcsECCInt operand(const ArcsECC *s, unsigned bank, unsigned slot)
+static ListenaiECCInt operand(const ArcsECC *s, unsigned bank, unsigned slot)
 {
-    ArcsECCInt value = { 0 };
+    ListenaiECCInt value = { 0 };
     memcpy(value.w, &s->ram[(bank - A + slot * s->stride) / 4],
            s->field.words * sizeof(value.w[0]));
     return value;
 }
 
 static void store_operand(ArcsECC *s, unsigned bank, unsigned slot,
-                          ArcsECCInt value)
+                          ListenaiECCInt value)
 {
     memcpy(&s->ram[(bank - A + slot * s->stride) / 4], value.w,
            s->field.words * sizeof(value.w[0]));
 }
 
-static ArcsECCPoint point(const ArcsECC *s, unsigned slot)
+static ListenaiECCPoint point(const ArcsECC *s, unsigned slot)
 {
-    return (ArcsECCPoint){ .x = operand(s, A, slot), .y = operand(s, B, slot) };
+    return (ListenaiECCPoint){ .x = operand(s, A, slot), .y = operand(s, B, slot) };
 }
 
 static bool point_operation(ArcsECC *s)
 {
-    const ArcsECCField *f = &s->field;
-    ArcsECCInt a = arcs_ecc_reduce(f, operand(s, A, 6));
-    ArcsECCInt b = arcs_ecc_reduce(f, operand(s, A, 7));
-    ArcsECCPoint p = point(s, 2), r;
+    const ListenaiECCField *f = &s->field;
+    ListenaiECCInt a = listenai_ecc_reduce(f, operand(s, A, 6));
+    ListenaiECCInt b = listenai_ecc_reduce(f, operand(s, A, 7));
+    ListenaiECCPoint p = point(s, 2), r;
 
-    s->zero = arcs_ecc_point_valid(f, a, b, p);
+    s->zero = listenai_ecc_point_valid(f, a, b, p);
     if (s->entry == PVER) {
-        ArcsECCInt radix = arcs_ecc_power_of_two(f, f->words * 32);
+        ListenaiECCInt radix = listenai_ecc_power_of_two(f, f->words * 32);
 
         /* The ROM leaves both coordinates in Montgomery form. */
         store_operand(s, A, 2,
-                      arcs_ecc_mul(f, arcs_ecc_reduce(f, p.x), radix));
+                      listenai_ecc_mul(f, listenai_ecc_reduce(f, p.x), radix));
         store_operand(s, B, 2,
-                      arcs_ecc_mul(f, arcs_ecc_reduce(f, p.y), radix));
+                      listenai_ecc_mul(f, listenai_ecc_reduce(f, p.y), radix));
         return true;
     }
     if (!s->zero) {
@@ -77,8 +77,8 @@ static bool point_operation(ArcsECC *s)
     }
     s->zero = false;
     if (s->entry == PMULT) {
-        ArcsECCInt scalar = operand(s, D, 7);
-        const ArcsECCInt small = { 0 };
+        ListenaiECCInt scalar = operand(s, D, 7);
+        const ListenaiECCInt small = { 0 };
 
         /*
          * LS2684 ROM can stop on small scalars (observed for 2 and P-256).
@@ -87,13 +87,13 @@ static bool point_operation(ArcsECC *s)
         if ((scalar.w[0] <= 2 &&
              !memcmp(scalar.w + 1, small.w + 1,
                      sizeof(scalar.w) - sizeof(scalar.w[0]))) ||
-            !arcs_ecc_point_mul(f, a, p, scalar, &r)) {
+            !listenai_ecc_point_mul(f, a, p, scalar, &r)) {
             return false;
         }
     } else {
-        ArcsECCPoint q = s->entry == PDBL ? p : point(s, 3);
-        if (!arcs_ecc_point_valid(f, a, b, q) ||
-            !arcs_ecc_point_add(f, a, p, q, &r)) {
+        ListenaiECCPoint q = s->entry == PDBL ? p : point(s, 3);
+        if (!listenai_ecc_point_valid(f, a, b, q) ||
+            !listenai_ecc_point_add(f, a, p, q, &r)) {
             return false;
         }
     }
@@ -108,62 +108,62 @@ static bool point_operation(ArcsECC *s)
 
 static bool execute(ArcsECC *s)
 {
-    const ArcsECCField *f = &s->field;
-    ArcsECCInt x = arcs_ecc_reduce(f, operand(s, A, 0));
-    ArcsECCInt r;
+    const ListenaiECCField *f = &s->field;
+    ListenaiECCInt x = listenai_ecc_reduce(f, operand(s, A, 0));
+    ListenaiECCInt r;
 
     if (s->entry >= PMULT) {
         return point_operation(s);
     }
     switch (s->entry) {
     case RI:
-        r = arcs_ecc_power_of_two(f, f->words * 32);
-        if (!arcs_ecc_inv(f, r, &r)) {
+        r = listenai_ecc_power_of_two(f, f->words * 32);
+        if (!listenai_ecc_inv(f, r, &r)) {
             return false;
         }
         store_operand(s, D, 2, r);
         s->zero = true;
         return true;
     case MP:
-        store_operand(s, D, 1, arcs_ecc_montgomery_parameter(f));
+        store_operand(s, D, 1, listenai_ecc_montgomery_parameter(f));
         s->zero = true;
         return true;
     case R2: {
-        ArcsECCInt radix = arcs_ecc_power_of_two(f, f->words * 32);
-        ArcsECCInt inverse = arcs_ecc_reduce(f, operand(s, D, 2));
-        const ArcsECCInt one = { .w = { 1 } };
+        ListenaiECCInt radix = listenai_ecc_power_of_two(f, f->words * 32);
+        ListenaiECCInt inverse = listenai_ecc_reduce(f, operand(s, D, 2));
+        const ListenaiECCInt one = { .w = { 1 } };
 
-        r = arcs_ecc_mul(f, radix, inverse);
+        r = listenai_ecc_mul(f, radix, inverse);
         if (memcmp(r.w, one.w, sizeof(r.w))) {
             return false;
         }
-        r = arcs_ecc_mul(f, radix, radix);
+        r = listenai_ecc_mul(f, radix, radix);
         store_operand(s, D, 2, r);
         store_operand(s, D, 3, r);
         s->zero = true;
         return true;
     }
     case MMULT:
-        r = arcs_ecc_mul(f, x, arcs_ecc_reduce(f, operand(s, B, 0)));
+        r = listenai_ecc_mul(f, x, listenai_ecc_reduce(f, operand(s, B, 0)));
         break;
     case MADD:
-        r = arcs_ecc_add(f, x, arcs_ecc_reduce(f, operand(s, B, 0)));
+        r = listenai_ecc_add(f, x, listenai_ecc_reduce(f, operand(s, B, 0)));
         break;
     case MSUB:
-        r = arcs_ecc_sub(f, x, arcs_ecc_reduce(f, operand(s, B, 0)));
+        r = listenai_ecc_sub(f, x, listenai_ecc_reduce(f, operand(s, B, 0)));
         break;
     case MDIV:
     case MINV:
-        if (!arcs_ecc_inv(f, x, &r)) {
+        if (!listenai_ecc_inv(f, x, &r)) {
             return false;
         }
         if (s->entry == MDIV) {
-            r = arcs_ecc_mul(f, arcs_ecc_reduce(f, operand(s, C, 0)), r);
+            r = listenai_ecc_mul(f, listenai_ecc_reduce(f, operand(s, C, 0)), r);
         }
         store_operand(s, C, 0, r);
         return true;
     case MOD:
-        r = arcs_ecc_reduce(f, operand(s, C, 0));
+        r = listenai_ecc_reduce(f, operand(s, C, 0));
         break;
     default:
         g_assert_not_reached();
@@ -225,7 +225,7 @@ static bool start(ArcsECC *s, uint32_t value)
     s->stride = full * 4;
     s->field.words = words ? words : full;
     s->field.modulus = operand(s, D, 0);
-    if (!arcs_ecc_field_valid(&s->field)) {
+    if (!listenai_ecc_field_valid(&s->field)) {
         return false;
     }
     s->control = value & RADIX_MASK;
@@ -363,7 +363,7 @@ void arcs_ecc_reset(ArcsSoC *soc)
     timer_del(s->timer);
     memset(s->ram, 0, sizeof(s->ram));
     s->control = s->entry = s->ie = 0;
-    s->field = (ArcsECCField){ 0 };
+    s->field = (ListenaiECCField){ 0 };
     s->remaining = 0;
     s->busy = s->pending = s->zero = false;
     update_irq(s);

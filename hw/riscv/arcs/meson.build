@@ -17,15 +17,25 @@ arcs_sources = files(
   'arcs_rf.c', 'arcs_wifi.c', 'arcs_wifi_dma.c', 'arcs_aon_timer.c',
   'arcs_aon_wdt.c', 'arcs_dual_timer.c', 'arcs_bluetooth.c',
   '../../core/listenai-ble-central.c',
+  '../../core/listenai-br-crypto.c',
+  '../../core/listenai-br-pairing.c',
+  '../../core/listenai-br-peer.c',
+  '../../core/listenai-avdtp-sink.c',
+  '../../core/listenai-avrcp.c',
+  '../../core/listenai-a2dp-sink.c',
+  '../../core/listenai-hfp-ag.c',
+  '../../core/listenai-hfp-audio.c',
+  '../../core/listenai-cvsd.c',
   'arcs_qspi.c', 'arcs_audio.c', 'arcs_dma2d.c', 'arcs_wifi_tx.c', 'arcs_wifi_rx.c',
   'arcs_wifi_ap.c', 'arcs_wifi_security.c', 'arcs_hsu.c',
-  'arcs_aes.c', 'arcs_ecc.c', 'arcs_ecc_math.c', 'arcs_trng.c',
+  'arcs_aes.c', 'arcs_ecc.c', '../../core/listenai-ecc-math.c', 'arcs_trng.c',
   'arcs_network.c', 'arcs_jpeg.c',
 )
 arcs_assets = declare_dependency(
   sources: [rom_header],
   include_directories: include_directories('.'),
 )
+sbc_dep = subproject('sbc').get_variable('sbc_dep')
 riscv_ss.add(when: 'CONFIG_ARCS', if_true: [
-  arcs_sources, arcs_assets, dependency('gmodule-2.0'), dependency('libjpeg'),
+  arcs_sources, arcs_assets, sbc_dep, dependency('gmodule-2.0'), dependency('libjpeg'),
 ])

@@ -21,3 +21,5 @@ GTAGS
 *.patch
 *.gcov
 /subprojects/.wraplock
+
+/subprojects/sbc-*/
