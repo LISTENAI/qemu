@@ -79,6 +79,18 @@ static uint32_t general_status(ArcsWiFi *s)
     return PL_REG(0x6c) | ((s->events & PL_REG(0x8c)) ? 8 : 0);
 }
 
+static uint32_t coex_status(ArcsWiFi *s)
+{
+    /* COEXCONTROLREG/COEXSTATREG: forced PTI [31:28] -> [11:8],
+     * toggle/BW/RX/TX [27:24] -> [5:2]. Abort inputs are inactive:
+     * the functional medium has no shared-RF arbitration participant.
+     * Without force, packet delivery is atomic at the TX/RX event; a
+     * pending DMA descriptor is not an asserted physical RF request. */
+    uint32_t control = CORE_REG(0x400);
+    if (!(control & (1u << 4))) { return 0; }
+    return ((control >> 20) & 0xf00) | ((control >> 22) & 0x3c);
+}
+
 static void irq_update(ArcsWiFi *s)
 {
     const uint64_t general = UINT64_C(1) << 54, transmit = UINT64_C(1) << 53, receive = UINT64_C(1) << 50;
@@ -315,6 +327,7 @@ static bool core_write(ArcsWiFi *s, hwaddr off, uint32_t value)
         return true;
     }
     if (off == 0x220) { return value == 0; }
+    if (off == 0x408 || off == 0x504) { return true; } /* Read-only status. */
     if (!listed(off, core_offsets, G_N_ELEMENTS(core_offsets))) { return false; }
     if (off <= 8) { return true; }
     if (off == 0x224 && (value & 3)) { return false; }
@@ -448,6 +461,12 @@ static uint64_t wifi_read(void *opaque, hwaddr off, unsigned size)
     switch (io->kind) {
     case CORE:
         if (off == 0x220) { return 0; } /* No medium is connected. */
+        if (off == 0x408) { return coex_status(s); }
+        /* DEBUGHWSM2 observes the physical MAC/TX/RX control sequencers.
+         * This packet-level medium has no in-flight PHY microstates between
+         * callbacks. Keep the diagnostic sequencers idle, independently of
+         * DMA queue busy/completion and MAC ACTIVE/DOZE state. */
+        if (off == 0x504) { return 0; }
         if (off == 0x120) { return (uint32_t)counter(s); }
         if (off == 0x124) { return (counter(s) >> 32) | (s->software_update ? 0x80000000 : 0); }
         if (off >= 0x128 && off <= 0x14c) { return s->alarms[(off - 0x128) / 4].compare; }
